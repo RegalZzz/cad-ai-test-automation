@@ -1,10 +1,16 @@
 # cad-ai-test-automation
 
-面向 Windows / AutoCAD 二次开发的 AI 自动测试 Skill，v1.2
+面向 Windows / AutoCAD 二次开发的 AI 自动测试 Skill，v1.3
 
 针对 CAD 重做 DLL 加载、命令执行、事务隔离、弹窗处理和图纸关闭机制。包含可运行的 PowerShell 工具与 C# 测试插件模板，帮助 AI 从业务需求完成场景、代码、构建、实机执行、断言和修正回归。
 
 ## 更新记录
+
+### v1.3（2026-12-02）
+
+- 自动处理 AutoCAD 意外关闭的两级弹窗。先通过原生窗口关闭命令关闭“AutoCAD 错误报告”，再点击“错误报告 - 已取消”的“确定”。确认框没有可用按钮时使用其窗口关闭命令。
+- Desktop 启动器在 `acad.exe` 退出后继续处理本轮 `senddmp.exe` 的窗口，为两步操作分别留存记录，并把意外关闭记为运行失败。
+- AutoCAD 2020 中文版实机验证了两级弹窗。PowerShell 7 和 Windows PowerShell 5.1 各通过 64 项弹窗检查与 48 项工具检查。[验证记录](references/package-validation.md)
 
 ### v1.2（2026-11-11）
 
@@ -56,6 +62,8 @@ pwsh.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\Read-CadTestResult.p
 `-AutoTrustRunner` 保留原参数名，范围扩展为本轮 CAD 进程中的所有 DLL 安全提示：直接向“始终加载”按钮发送原生消息，逐个处理，不受测试 DLL 名称或启动信号限制，直到进程结束或超时。只需“加载一次”时使用 `-AutoLoadRunner`，两者互斥。不指定这两个选项时不自动确认 DLL。
 
 Desktop 默认处理“代理信息”和缺失字体提示：选择“显示代理图形”并确认；对于“指定字体给样式…”选择右侧“大字体”列表第二项并确定；对于“选择形文件: …”按固定标题前缀识别，缺失文件名可以变化，通过原生控件点击“取消”，连续出现就逐个取消直到不再出现。处理后立即寻找下一窗，空闲时每 100 毫秒检查一次。详细实现、持久信任和操作记录见 [加载与弹窗处理](references/load-dialogs.md)。
+
+Desktop 也默认通过原生控件关闭错误报告，再确认取消。错误报告进程可以晚于 AutoCAD 退出，两级弹窗的处理和运行失败信息都保存在本轮目录。[错误报告处理](references/load-dialogs.md#autocad-意外关闭)
 
 已验证的运行入口是 **Desktop**。包内保留 `-HostMode CoreConsole -DrawingPath <DWG>` 实验入口；当前 AutoCAD 2020 环境在 NETLOAD 阶段失败，尚未通过实机验证。无界面模式需要进一步适配加载环境，不应替代 Desktop 验收。详细限制见 [验证记录](references/package-validation.md)。
 

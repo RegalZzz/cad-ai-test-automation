@@ -8,6 +8,7 @@ $root = (Resolve-Path -LiteralPath $RunDirectory).Path
 $run = Read-CadJson (Join-Path $root 'run.json')
 if ($run.SchemaVersion -ne 1) { throw 'Unsupported run schema.' }
 if ($run.State -eq 'Prepared' -or [int]$run.ProcessId -le 0) { throw 'Prepared only: no CAD execution recorded.' }
+if ($run.PSObject.Properties['CrashReportDetected'] -and $run.CrashReportDetected) { throw 'AutoCAD reported an unexpected shutdown; inspect dialog-actions and the original launcher error.' }
 $resultPath = Join-Path $root 'result.json'
 if (-not (Test-Path -LiteralPath $resultPath)) { throw "Incomplete: result.json is missing. Inspect PID $($run.ProcessId), startup-error.txt and assertions.log." }
 $result = Read-CadJson $resultPath

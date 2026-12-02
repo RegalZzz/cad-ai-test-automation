@@ -68,7 +68,9 @@ try {
         $marker = Join-Path $markerRoot 'active.json'
         if (Test-Path -LiteralPath $marker) {
             $active = Read-CadJson $marker
-            if (Get-CadRunProcess $active) { throw "Previous CAD test process is active; inspect $($active.RunDirectory)." }
+            if ((Get-CadRunProcess $active) -or (Get-CadCrashReportProcess $active)) {
+                throw "Previous CAD test process or crash reporter is active; inspect $($active.RunDirectory)."
+            }
         }
     }
     $binaryRoot = Join-Path $runRoot 'bin'
@@ -130,24 +132,39 @@ try {
     Write-Host "CAD PID: $($process.Id)"
     $deadline = [DateTime]::UtcNow.AddSeconds($TimeoutSeconds)
     $dllAction = if ($AutoTrustRunner) { 'Always' } elseif ($AutoLoadRunner) { 'Once' } else { 'None' }
-    while (-not $process.HasExited -and [DateTime]::UtcNow -lt $deadline) {
+    $exitSeenUtc = $null
+    $finished = $false
+    while ([DateTime]::UtcNow -lt $deadline) {
         $acted = $false
         if ($HostMode -eq 'Desktop') {
-            # Dialogs can appear in sequence: runner, dependencies, and finally
-            # demand-loaded plug-ins while the drawing is opening. Poll until CAD
-            # exits so every matching prompt is handled, including post-open ones.
+            if ($process.HasExited -and $null -eq $exitSeenUtc) { $exitSeenUtc = [DateTime]::UtcNow }
             $handled = & (Join-Path $PSScriptRoot 'Handle-CadTestDialogs.ps1') -RunDirectory $runRoot -DllAction $dllAction
             $acted = $handled.ActionInvoked
+            if ($acted -and $handled.Action -in @('CloseCrashReport','DismissCrashReportCancellation') -and -not $run.Contains('CrashReportDetected')) {
+                $run['CrashReportDetected']=$true; Write-CadJson $runPath $run
+            }
+            if ($null -ne $exitSeenUtc -and $handled.Status -eq 'ProcessNotRunning' -and
+                ([DateTime]::UtcNow - $exitSeenUtc).TotalSeconds -ge 1) {
+                # The reporter opens in a child process and can outlive acad.exe.
+                $finished = $true
+                break
+            }
+        } elseif ($process.HasExited) {
+            $finished = $true
+            break
         }
-        # Drain consecutive font/DLL prompts immediately; only idle scans wait.
+        # Drain consecutive prompts immediately; only idle scans wait.
         if (-not $acted) { Start-Sleep -Milliseconds 100 }
     }
-    if (-not $process.HasExited) { $run.State='TimedOut'; throw "Timed out. CAD PID $($process.Id) and evidence preserved. Handle the observed prompt, then read this same run with Read-CadTestResult.ps1." }
+    if (-not $finished -and (-not $process.HasExited -or (Get-CadCrashReportProcess $run))) {
+        $run.State='TimedOut'; throw "Timed out. CAD PID $($process.Id) or its crash reporter and evidence preserved. Handle the observed prompt, then read this same run with Read-CadTestResult.ps1."
+    }
     if ($HostMode -eq 'CoreConsole') {
         [IO.File]::WriteAllText((Join-Path $runRoot 'console.stdout.log'),$stdout.GetAwaiter().GetResult())
         [IO.File]::WriteAllText((Join-Path $runRoot 'console.stderr.log'),$stderr.GetAwaiter().GetResult())
     }
     $run.State='ProcessExited'; $run['ProcessExitCode']=$process.ExitCode; Write-CadJson $runPath $run
+    if ($run.Contains('CrashReportDetected')) { throw "AutoCAD reported an unexpected shutdown. See $runRoot\dialog-actions." }
     if ($process.ExitCode -ne 0) { throw "CAD exited with code $($process.ExitCode)." }
     & (Join-Path $PSScriptRoot 'Read-CadTestResult.ps1') -RunDirectory $runRoot
 } catch {
@@ -156,7 +173,9 @@ try {
 } finally {
     if ($marker -and (Test-Path -LiteralPath $marker)) {
         $active = Read-CadJson $marker
-        if ($active.RunId -eq $run.RunId -and ($null -eq $process -or $process.HasExited)) { Remove-Item -LiteralPath $marker }
+        if ($active.RunId -eq $run.RunId -and ($null -eq $process -or $process.HasExited) -and -not (Get-CadCrashReportProcess $run)) {
+            Remove-Item -LiteralPath $marker
+        }
     }
     if ($taken) { $mutex.ReleaseMutex() }; if ($mutex) { $mutex.Dispose() }
 }

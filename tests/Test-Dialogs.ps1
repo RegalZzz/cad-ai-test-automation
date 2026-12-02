@@ -14,6 +14,7 @@ $frameworkCompiler=Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\po
 & $frameworkCompiler -NoProfile -ExecutionPolicy Bypass -File $hostScript -BuildExecutable $fixtureExe
 if ($LASTEXITCODE -ne 0) { throw 'Synthetic fixture compilation failed.' }
 $process = Start-Process -FilePath $fixtureExe -WindowStyle Hidden -PassThru -ArgumentList ('"{0}"' -f $evidence)
+$reporter = $null
 $checks = 0
 function Check($Condition,$Message) {
     if (-not $Condition) { throw "FAIL: $Message" }
@@ -90,8 +91,39 @@ try {
     $rejected=$false
     try { Invoke-CadDialogPlan $unknown ([pscustomobject]@{Kind='Dll';Confirm=$unknown.Controls[0]}) $wrongPid | Out-Null } catch { $rejected=$_.Exception.Message -match 'ownership' }
     Check $rejected 'Native ownership check rejects a different process'
-    [pscustomobject]@{Status='PASS';Checks=$checks;PowerShell=$PSVersionTable.PSVersion.ToString();DialogCount=$events.Count;DialogMilliseconds=$timer.ElapsedMilliseconds;Evidence=$testRoot;Scope='synthetic native Windows controls; no AutoCAD execution'}
+
+    Remove-Item -LiteralPath $pendingPath
+    $reporterExe = Join-Path $testRoot 'senddmp.exe'
+    Copy-Item -LiteralPath $fixtureExe -Destination $reporterExe
+    [IO.File]::WriteAllText($evidence+'.launch-report','')
+    [void]$process.CloseMainWindow()
+    Check ($process.WaitForExit(3000)) 'Original CAD fixture exits before its reporter is handled'
+    $reporter = Get-Process -Id ([int][IO.File]::ReadAllText($evidence+'.report.pid'))
+    $deadline = [DateTime]::UtcNow.AddSeconds(5)
+    while (-not (Test-Path -LiteralPath ($evidence+'.report.ready')) -and [DateTime]::UtcNow -lt $deadline) { Start-Sleep -Milliseconds 50 }
+    Check ([CadTestDialogs]::MatchesChildProcess($reporter.Id,$process.Id,$reporterExe)) 'Identify reporter by the original CAD parent and the installed executable path'
+    Check (-not [CadTestDialogs]::MatchesChildProcess($reporter.Id,$wrongPid,$reporterExe) -and
+        -not [CadTestDialogs]::MatchesChildProcess($reporter.Id,$process.Id,$fixtureExe)) 'Reject reporters for a different parent PID or executable path'
+    $observation = & (Join-Path $repo 'scripts\Get-CadTestDialog.ps1') -RunDirectory $testRoot
+    Check ($observation.Windows.Count -eq 1 -and $observation.Windows[0].ProcessId -eq $reporter.Id) 'Observe reporter windows after CAD exits'
+    $noOk = Get-CadDialogPlan ([pscustomobject]@{Title='Error Report - Cancelled';Controls=@()}) None
+    Check ($noOk.Action -eq 'DismissCrashReportCancellation' -and -not $noOk.Confirm) 'Use caption close when the cancellation has no enabled OK button'
+    $record = & $handler -RunDirectory $testRoot
+    Check ($record.Action -eq 'CloseCrashReport' -and $record.DialogProcessId -eq $reporter.Id -and
+        $record.Detail.Method -eq 'WM_SYSCOMMAND/SC_CLOSE') 'Use the caption close command on the error report'
+    $deadline = [DateTime]::UtcNow.AddSeconds(5)
+    do {
+        $record = & $handler -RunDirectory $testRoot
+        if (-not $record.ActionInvoked) { Start-Sleep -Milliseconds 50 }
+    } until ($record.ActionInvoked -or [DateTime]::UtcNow -ge $deadline)
+    Check ($record.ActionInvoked -and $record.Action -eq 'DismissCrashReportCancellation' -and
+        $record.Detail.Method -eq 'BM_CLICK') 'Use the native OK button on the cancellation confirmation'
+    Check ($reporter.WaitForExit(3000)) 'Reporter exits after its confirmation is dismissed'
+    Check (([IO.File]::ReadAllLines($evidence+'.report') -join ',') -eq 'ReportClosed,CancellationDismissed|1') 'Both windows close once through the expected native controls'
+    Check (@(Get-ChildItem (Join-Path $testRoot 'dialog-actions') -Filter '*.action.json').Count -eq 10) 'Record both reporter actions separately'
+    [pscustomobject]@{Status='PASS';Checks=$checks;PowerShell=$PSVersionTable.PSVersion.ToString();DialogCount=($events.Count+2);StartupDialogMilliseconds=$timer.ElapsedMilliseconds;Evidence=$testRoot;Scope='synthetic native Windows controls; no AutoCAD execution'}
 } finally {
+    if ($reporter -and -not $reporter.HasExited) { Stop-Process -Id $reporter.Id } # Only the disposable fixture reporter.
     if (-not $process.HasExited) {
         [void]$process.CloseMainWindow()
         if (-not $process.WaitForExit(3000)) { Stop-Process -Id $process.Id } # Only this disposable fixture process.

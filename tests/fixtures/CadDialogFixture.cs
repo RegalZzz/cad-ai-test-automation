@@ -1,4 +1,5 @@
 using System;
+using System.Diagnostics;
 using System.IO;
 using System.Runtime.InteropServices;
 public static class CadDialogFixture {
@@ -6,6 +7,7 @@ public static class CadDialogFixture {
     [StructLayout(LayoutKind.Sequential)] private struct Msg { public IntPtr hwnd; public uint message; public UIntPtr wParam; public IntPtr lParam; public uint time; public int x,y; }
     [DllImport("user32.dll", CharSet=CharSet.Unicode)] private static extern IntPtr CreateWindowEx(uint ex, string cls, string title, uint style, int x,int y,int width,int height,IntPtr parent,IntPtr id,IntPtr instance,IntPtr param);
     [DllImport("user32.dll", CharSet=CharSet.Unicode)] private static extern bool SetWindowText(IntPtr h,string text);
+    [DllImport("user32.dll", CharSet=CharSet.Unicode)] private static extern int MessageBox(IntPtr h,string text,string caption,uint style);
     [DllImport("user32.dll", EntryPoint="SetWindowLongPtrW")] private static extern IntPtr SetWindowLongPtr(IntPtr h,int index,IntPtr value);
     [DllImport("user32.dll")] private static extern IntPtr CallWindowProc(IntPtr proc,IntPtr h,uint msg,IntPtr w,IntPtr l);
     [DllImport("user32.dll")] private static extern bool DestroyWindow(IntPtr h);
@@ -20,6 +22,7 @@ public static class CadDialogFixture {
     private static readonly System.Collections.Generic.List<IntPtr> children = new System.Collections.Generic.List<IntPtr>();
     private static WndProc proc = Handle;
     private static string evidence;
+    private static bool crashReporter;
     private static int stage, notifications;
     private static IntPtr Child(string cls,string text,int id,int x,int y,int width,int height,uint extra) {
         IntPtr h=CreateWindowEx(0,cls,text,0x50000000|extra,x,y,width,height,window,new IntPtr(id),IntPtr.Zero,IntPtr.Zero);
@@ -27,6 +30,11 @@ public static class CadDialogFixture {
         children.Add(h); return h;
     }
     private static void Populate() {
+        if (crashReporter) {
+            SetWindowText(window," AutoCAD \u9519\u8bef\u62a5\u544a");
+            Child("Button","\u53d1\u9001\u62a5\u544a(&S)",1001,10,120,130,30,0);
+            return;
+        }
         foreach (var h in children) DestroyWindow(h); children.Clear(); notifications=0;
         if (stage<2) {
             SetWindowText(window,"\u5b89\u5168\u6027 - \u672a\u7b7e\u540d\u7684\u53ef\u6267\u884c\u6587\u4ef6");
@@ -68,8 +76,26 @@ public static class CadDialogFixture {
         }
     }
     private static IntPtr Handle(IntPtr h,uint msg,IntPtr w,IntPtr l) {
-        if (msg==0x0010) { DestroyWindow(h); PostQuitMessage(0); return IntPtr.Zero; }
+        if (msg==0x0010) {
+            if (crashReporter) {
+                File.AppendAllText(evidence,"ReportClosed"+Environment.NewLine);
+                int button=MessageBox(h,"Autodesk", "\u9519\u8bef\u62a5\u544a - \u5df2\u53d6\u6d88",0x40);
+                File.AppendAllText(evidence,"CancellationDismissed|"+button+Environment.NewLine);
+            } else if (File.Exists(evidence+".launch-report")) {
+                File.Delete(evidence+".launch-report");
+                string sender=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"senddmp.exe");
+                var start=new ProcessStartInfo(sender,"\""+evidence+".report\" --crash-reporter");
+                start.UseShellExecute=false;
+                start.WindowStyle=ProcessWindowStyle.Hidden;
+                using (var child=Process.Start(start)) File.WriteAllText(evidence+".report.pid",child.Id.ToString());
+            }
+            DestroyWindow(h); PostQuitMessage(0); return IntPtr.Zero;
+        }
         if (msg==0x0111) {
+            if (crashReporter) {
+                File.AppendAllText(evidence,"UNEXPECTED_REPORT_BUTTON"+Environment.NewLine);
+                return IntPtr.Zero;
+            }
             int id=(int)(w.ToInt64()&0xffff), code=(int)((w.ToInt64()>>16)&0xffff);
             if (id==302 && code==1) notifications++;
             if ((stage<2 && id>=1001 && id<=1003) || (stage>=2 && id==1) || (stage>=5 && id==2)) {
@@ -81,7 +107,10 @@ public static class CadDialogFixture {
         }
         return CallWindowProc(original,h,msg,w,l);
     }
-    public static void Main(string[] args) { Run(args[0]); }
+    public static void Main(string[] args) {
+        crashReporter=args.Length>1 && args[1]=="--crash-reporter";
+        Run(args[0]);
+    }
     public static void Run(string path) {
         evidence=path;
         window=CreateWindowEx(0,"#32770","Fixture",0x10CF0000,40,40,580,240,IntPtr.Zero,IntPtr.Zero,IntPtr.Zero,IntPtr.Zero);

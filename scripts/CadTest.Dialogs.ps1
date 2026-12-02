@@ -14,10 +14,19 @@ public static class CadTestDialogs {
     }
     private delegate bool EnumProc(IntPtr h, IntPtr l);
     [StructLayout(LayoutKind.Sequential)] private struct Rect { public int Left, Top, Right, Bottom; }
+    [StructLayout(LayoutKind.Sequential)] private struct ProcessBasicInformation {
+        public IntPtr Reserved1, Peb, Reserved2, Reserved3, ProcessId, ParentId;
+    }
+    [DllImport("kernel32.dll", SetLastError=true)] private static extern IntPtr OpenProcess(uint access, bool inherit, int pid);
+    [DllImport("kernel32.dll")] private static extern bool CloseHandle(IntPtr handle);
+    [DllImport("kernel32.dll", CharSet=CharSet.Unicode)] private static extern bool QueryFullProcessImageName(IntPtr handle, int flags, StringBuilder path, ref int size);
+    [DllImport("ntdll.dll")] private static extern int NtQueryInformationProcess(IntPtr handle, int kind, out ProcessBasicInformation info, int size, out int written);
     [DllImport("user32.dll")] private static extern bool EnumWindows(EnumProc callback, IntPtr l);
     [DllImport("user32.dll")] private static extern bool EnumChildWindows(IntPtr parent, EnumProc callback, IntPtr l);
     [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr h, out uint id);
     [DllImport("user32.dll", CharSet=CharSet.Unicode)] private static extern int GetClassName(IntPtr h, StringBuilder text, int count);
+    [DllImport("user32.dll", CharSet=CharSet.Unicode)] private static extern int GetWindowText(IntPtr h, StringBuilder text, int count);
+    [DllImport("user32.dll", SetLastError=true)] private static extern bool PostMessage(IntPtr h, uint msg, IntPtr w, IntPtr l);
     [DllImport("user32.dll")] private static extern bool GetWindowRect(IntPtr h, out Rect r);
     [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr h);
     [DllImport("user32.dll")] private static extern bool IsWindowEnabled(IntPtr h);
@@ -27,6 +36,27 @@ public static class CadTestDialogs {
     [DllImport("user32.dll")] private static extern IntPtr GetParent(IntPtr h);
     [DllImport("user32.dll", CharSet=CharSet.Unicode, SetLastError=true)] private static extern IntPtr SendMessageTimeout(IntPtr h, uint msg, IntPtr w, IntPtr l, uint flags, uint ms, out IntPtr result);
     [DllImport("user32.dll", CharSet=CharSet.Unicode, SetLastError=true, EntryPoint="SendMessageTimeoutW")] private static extern IntPtr SendTextMessage(IntPtr h, uint msg, IntPtr w, StringBuilder l, uint flags, uint ms, out IntPtr result);
+    private static string ImagePath(IntPtr process) {
+        var path = new StringBuilder(32768);
+        int size = path.Capacity;
+        return QueryFullProcessImageName(process, 0, path, ref size) ? path.ToString() : null;
+    }
+    public static string ProcessImagePath(int pid) {
+        IntPtr process = OpenProcess(0x1000, false, pid); // PROCESS_QUERY_LIMITED_INFORMATION
+        if (process == IntPtr.Zero) return null;
+        try { return ImagePath(process); } finally { CloseHandle(process); }
+    }
+    public static bool MatchesChildProcess(int pid, int parentId, string path) {
+        IntPtr process = OpenProcess(0x1000, false, pid);
+        if (process == IntPtr.Zero) return false;
+        try {
+            ProcessBasicInformation info;
+            int written;
+            int status = NtQueryInformationProcess(process, 0, out info, Marshal.SizeOf(typeof(ProcessBasicInformation)), out written);
+            return status == 0 && info.ParentId.ToInt64() == parentId &&
+                String.Equals(ImagePath(process), path, StringComparison.OrdinalIgnoreCase);
+        } finally { CloseHandle(process); }
+    }
     public static string ClassName(long handle) {
         var text = new StringBuilder(256); GetClassName(new IntPtr(handle), text, text.Capacity); return text.ToString();
     }
@@ -35,16 +65,24 @@ public static class CadTestDialogs {
         SendTextMessage(new IntPtr(handle), 0x000D, new IntPtr(text.Capacity), text, 2, 250, out result);
         return text.ToString();
     }
-    public static long[] Dialogs(int pid) {
+    public static string Caption(long handle) {
+        var text = new StringBuilder(512);
+        GetWindowText(new IntPtr(handle), text, text.Capacity);
+        return text.ToString();
+    }
+    public static long[] Dialogs(int pid, bool topLevelOnly) {
         var found = new HashSet<long>();
         EnumProc visit = delegate(IntPtr h, IntPtr unused) {
             uint owner; GetWindowThreadProcessId(h, out owner);
-            if (owner == (uint)pid && IsWindowVisible(h) && IsWindowEnabled(h) && ClassName(h.ToInt64()) == "#32770") found.Add(h.ToInt64());
+            if (owner == (uint)pid && IsWindowVisible(h) && IsWindowEnabled(h) && (topLevelOnly || ClassName(h.ToInt64()) == "#32770")) found.Add(h.ToInt64());
             return true;
         };
         EnumWindows(delegate(IntPtr h, IntPtr unused) {
             uint owner; GetWindowThreadProcessId(h, out owner);
-            if (owner == (uint)pid) { visit(h, IntPtr.Zero); EnumChildWindows(h, visit, IntPtr.Zero); }
+            if (owner == (uint)pid) {
+                visit(h, IntPtr.Zero);
+                if (!topLevelOnly) EnumChildWindows(h, visit, IntPtr.Zero);
+            }
             return true;
         }, IntPtr.Zero);
         var result = new long[found.Count]; found.CopyTo(result); return result;
@@ -64,6 +102,19 @@ public static class CadTestDialogs {
         GetWindowThreadProcessId(new IntPtr(dialog), out dialogPid); GetWindowThreadProcessId(new IntPtr(control), out controlPid);
         if (dialogPid != (uint)pid || controlPid != (uint)pid || !IsChild(new IntPtr(dialog),new IntPtr(control)) || !IsWindowEnabled(new IntPtr(control)))
             throw new InvalidOperationException("Native control identity/ownership changed.");
+    }
+    public static void ValidateClose(long dialog, int pid, string title) {
+        var window = new IntPtr(dialog);
+        uint owner;
+        GetWindowThreadProcessId(window, out owner);
+        if (owner != (uint)pid || !IsWindowVisible(window) || !IsWindowEnabled(window) || Caption(dialog) != title)
+            throw new InvalidOperationException("Native window identity/ownership changed.");
+    }
+    public static void Close(long dialog, int pid, string title) {
+        ValidateClose(dialog, pid, title);
+        // The caption close command can open a modal confirmation before returning.
+        if (!PostMessage(new IntPtr(dialog), 0x0112, new IntPtr(0xF060), IntPtr.Zero)) // WM_SYSCOMMAND / SC_CLOSE
+            throw new InvalidOperationException("Could not post the native window close command.");
     }
     private static long Message(long handle, uint msg, IntPtr w, IntPtr l) {
         IntPtr result;
@@ -96,10 +147,17 @@ public static class CadTestDialogs {
 function ConvertTo-CadControlName($Name) {
     return ([string]$Name).Replace('&','').Trim() -replace '\s*\([A-Za-z]\)\s*[:：]?\s*$',''
 }
-function Get-CadDialogElements($ProcessId) {
+function Get-CadCrashDialogKind($Title) {
+    $Title = ([string]$Title).Trim()
+    if ($Title -match '^(?i:AutoCAD\s+(?:错误报告|Error Report))$') { return 'CrashReport' }
+    if ($Title -match '^(?i:(?:错误报告\s*[-–]\s*已取消|Error Report\s*[-–]\s*Cancel(?:l)?ed))$') { return 'CrashReportCancelled' }
+}
+function Get-CadDialogElements($ProcessId, [switch]$CrashReporter) {
     Initialize-CadDialogNative
-    foreach ($handle in [CadTestDialogs]::Dialogs([int]$ProcessId)) {
-        [pscustomobject]@{Handle=$handle;Title=[CadTestDialogs]::Text($handle);Controls=@([CadTestDialogs]::Controls($handle))}
+    foreach ($handle in [CadTestDialogs]::Dialogs([int]$ProcessId,[bool]$CrashReporter)) {
+        $title = if ($CrashReporter) { [CadTestDialogs]::Caption($handle) } else { [CadTestDialogs]::Text($handle) }
+        if ($CrashReporter -and -not (Get-CadCrashDialogKind $title)) { continue }
+        [pscustomobject]@{Handle=$handle;ProcessId=$ProcessId;Title=$title;Controls=@([CadTestDialogs]::Controls($handle))}
     }
 }
 function Get-CadDialogFingerprint($Dialog) {
@@ -114,6 +172,13 @@ function Get-CadDialogPlan($Dialog, [ValidateSet('None','Once','Always')]$DllAct
     $controls = @($Dialog.Controls | Where-Object { $_.Enabled })
     $buttons = @($controls | Where-Object { $_.ClassName -match '^(?i:Button|WindowsForms.*BUTTON.*)$' })
     $ok = $buttons | Where-Object { (ConvertTo-CadControlName $_.Name) -match '^(?i:OK|确认|确定)$' } | Select-Object -First 1
+    $crashKind = Get-CadCrashDialogKind $Dialog.Title
+    if ($crashKind -eq 'CrashReport') {
+        return [pscustomobject]@{Kind=$crashKind;Choice=$null;Confirm=$null;Action='CloseCrashReport'}
+    }
+    if ($crashKind -eq 'CrashReportCancelled') {
+        return [pscustomobject]@{Kind=$crashKind;Choice=$null;Confirm=$ok;Action='DismissCrashReportCancellation'}
+    }
     $always = $buttons | Where-Object { (ConvertTo-CadControlName $_.Name) -match '^(?i:Always\s*Load|始终加载|总是加载)$' } | Select-Object -First 1
     $once = $buttons | Where-Object { (ConvertTo-CadControlName $_.Name) -match '^(?i:Load\s*Once|加载一次|仅加载一次)$' } | Select-Object -First 1
     if ($DllAction -ne 'None' -and $always -and $once) {
@@ -145,6 +210,10 @@ function Get-CadDialogPlan($Dialog, [ValidateSet('None','Once','Always')]$DllAct
     return $null
 }
 function Invoke-CadDialogPlan($Dialog, $Plan, $ProcessId) {
+    if (-not $Plan.Confirm) {
+        [CadTestDialogs]::Close($Dialog.Handle,[int]$ProcessId,$Dialog.Title)
+        return [pscustomobject]@{Method='WM_SYSCOMMAND/SC_CLOSE'}
+    }
     if ($Plan.Kind -eq 'Font') {
         $font = [CadTestDialogs]::SelectSecond($Dialog.Handle,$Plan.Choice.Handle,[int]$ProcessId)
         [CadTestDialogs]::Click($Dialog.Handle,$Plan.Confirm.Handle,[int]$ProcessId)

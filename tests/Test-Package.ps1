@@ -100,6 +100,8 @@ Reset-Evidence; [IO.File]::AppendAllText($copy,'changed')
 Reject { & $reader -RunDirectory $fixtureRoot } 'Input/source hash changed' 'Detect input-copy modification'
 Reset-Evidence; $changed=Read-CadJson $runFile; $changed.ProcessExitCode=1; Write-CadJson $runFile $changed
 Reject { & $reader -RunDirectory $fixtureRoot } 'host exit failed' 'Nonzero host exit cannot pass'
+Reset-Evidence; $changed=Read-CadJson $runFile; $changed | Add-Member NoteProperty CrashReportDetected $true; Write-CadJson $runFile $changed
+Reject { & $reader -RunDirectory $fixtureRoot } 'unexpected shutdown' 'Crash report invalidates a successful result and zero exit code'
 Reset-Evidence; $changed=Read-CadJson $runFile; $changed.State='TimedOut'; Write-CadJson $runFile $changed; $originalHash=Get-CadHash $runFile
 Check ((& $reader -RunDirectory $fixtureRoot).OriginalLauncherState -eq 'TimedOut') 'Resume reading preserves original timeout state'
 Check ((Get-CadHash $runFile) -eq $originalHash) 'Reader does not rewrite run metadata'

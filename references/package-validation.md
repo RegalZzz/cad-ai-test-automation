@@ -1,8 +1,8 @@
 # 包内资源验证记录
 
-最近更新：2026-11-11。版本：v1.2；下列真实 AutoCAD 运行是 v1.0 的历史验证，新版弹窗处理的验证范围单独列出。
+最近更新于 2026-12-02，版本 v1.3。以下实机与合成窗口记录按版本列出。
 
-## 已通过的真实 AutoCAD 运行
+## v1.0 真实 AutoCAD 运行
 
 目标为本机完整 AutoCAD 2020 中文界面，API 版本 23.1，ACADVER 实际值 `23.1s (LMS Tech)`，可执行文件 Build `R23.1.47.0.0`。
 
@@ -70,6 +70,14 @@ pwsh.exe -NoProfile -ExecutionPolicy Bypass -File .\tests\Test-Dialogs.ps1
 - 原有 DLL、代理、大字体选择、未关闭弹窗去重、未知结果停止及 PID 校验继续通过。
 
 八窗处理分别耗时约 0.9 秒（7）和 1.2 秒（5.1），仅是本机合成控件测量。此处使用独立 Windows 原生窗口，不是实际 AutoCAD；选择形文件布局依据用户截图，尚未使用会触发该弹窗的真实 DWG 验证。
+
+## v1.3 错误报告回归（2026-12-02）
+
+- 通过 `Run-CadIntegrationTest.cmd` 在独立的 AutoCAD 2020 中文版 Desktop 实例中触发错误报告，Build 为 `R23.1.47.0.0`，PowerShell 为 7.5.4。正式处理器在同一 `senddmp.exe` 进程中，先对“AutoCAD 错误报告”投递 `SC_CLOSE`，再对“错误报告 - 已取消”的“确定”发送 `BM_CLICK`。两步各留存一份动作记录，CAD 与报告进程均退出。
+- 源 DWT 与本轮副本的 SHA256 一致。启动器记录 `CrashReportDetected` 并以失败退出，结果读取器在已有 `result.json` 时也返回意外关闭错误。
+- `tests/Test-Dialogs.ps1` 在 PowerShell 7.5.4 和 Windows PowerShell 5.1.22621.7376 下各通过 64 项检查。合成原生窗口验证了父进程先退出后继续处理、报告进程身份匹配、两窗顺序与操作记录。英文确认框标题和没有可用“确定”按钮时的关闭计划使用合成输入检查。
+- `tests/Test-Package.ps1` 在两个 PowerShell 版本下各通过 48 项检查，新增了已有成功结果和零退出码时的错误报告判定。
+- 同一 AutoCAD 2020 安装在 PowerShell 7.5.4 下完成正常 Desktop 回归，7 条断言通过，启动器退出码为 0。在本机以 Windows PowerShell 5.1 启动正常实例时，独立进程等待在 v1.2 与 v1.3 均观测到 AutoCAD 最终退出码 `-1073610751`。v1.3 启动器保留该非零退出结果。
 
 ## 发现并修正的问题
 

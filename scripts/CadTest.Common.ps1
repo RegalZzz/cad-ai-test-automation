@@ -9,7 +9,13 @@ function Write-CadJson($Path, $Value) {
         [IO.File]::Delete($backup)
     } else { [IO.File]::Move($temp, $Path) }
 }
-function Read-CadJson($Path) { Get-Content -LiteralPath $Path -Raw -Encoding UTF8 | ConvertFrom-Json }
+function Read-CadJson($Path) {
+    $stream = [IO.File]::Open($Path,[IO.FileMode]::Open,[IO.FileAccess]::Read,([IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete))
+    try {
+        $reader = [IO.StreamReader]::new($stream,[Text.Encoding]::UTF8)
+        try { $reader.ReadToEnd() | ConvertFrom-Json } finally { $reader.Dispose() }
+    } finally { $stream.Dispose() }
+}
 function Get-CadRunProcess($Run) {
     if ([int]$Run.ProcessId -le 0) { return $null }
     $candidate = Get-Process -Id $Run.ProcessId -ErrorAction SilentlyContinue
@@ -18,8 +24,30 @@ function Get-CadRunProcess($Run) {
     if ($candidate.StartTime.ToUniversalTime().Ticks -ne $stamp.UtcDateTime.Ticks) { return $null }
     $expected = if ($Run.Host -eq 'CoreConsole') { 'accoreconsole' } else { 'acad' }
     if ($candidate.ProcessName -ine $expected) { throw 'Recorded process is not the expected CAD host.' }
-    if ($candidate.Path -ine $Run.ExecutablePath) { throw 'Recorded CAD executable path mismatch.' }
+    $path = $candidate.Path
+    if (-not $path) {
+        Initialize-CadDialogNative
+        $path = [CadTestDialogs]::ProcessImagePath($candidate.Id)
+        if (-not $path -and $candidate.HasExited) { return $null }
+    }
+    if ($path -ine $Run.ExecutablePath) { throw 'Recorded CAD executable path mismatch.' }
     return $candidate
+}
+function Get-CadCrashReportProcess($Run) {
+    if ($Run.Host -ne 'Desktop' -or [int]$Run.ProcessId -le 0) { return }
+    $expectedPath = Join-Path ([IO.Path]::GetDirectoryName($Run.ExecutablePath)) 'senddmp.exe'
+    $startedUtc = ([DateTimeOffset]$Run.ProcessStartedUtc).UtcDateTime
+    foreach ($reporter in Get-Process -Name senddmp -ErrorAction SilentlyContinue) {
+        Initialize-CadDialogNative
+        try {
+            if ([CadTestDialogs]::MatchesChildProcess($reporter.Id,[int]$Run.ProcessId,$expectedPath) -and
+                $reporter.StartTime.ToUniversalTime() -ge $startedUtc) { $reporter }
+        } catch [InvalidOperationException] {
+            # The reporter may have exited between enumeration and opening its handle.
+        } catch [System.ComponentModel.Win32Exception] {
+            # Only processes whose identity can be queried are eligible.
+        }
+    }
 }
 function Get-CadHash($Path) { (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash }
 function Test-CadDialogDll($Text, $AssemblyPath) {

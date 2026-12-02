@@ -2,7 +2,7 @@
 name: cad-ai-test-automation
 description: 指导 AI 编码助手为 Windows 上的 AutoCAD 二次开发建立并执行自动测试，涵盖场景设计、测试代码生成、构建、图纸副本执行、DLL 加载诊断、真实命令调度和回归验证。附 PowerShell 工具与 .NET 测试插件模板；界面入口按实际工具能力追加验证。
 metadata:
-  version: "1.2"
+  version: "1.3"
 ---
 
 # cad-ai-test-automation
@@ -38,6 +38,8 @@ metadata:
 桌面测试使用 `-AutoTrustRunner`，直接操作本轮 CAD 进程里所有 DLL 安全提示的“始终加载 / Always Load”原生按钮，包括测试 DLL、其他功能 DLL 和依赖；逐个处理，图纸打开后、`started.txt` 或 `result.json` 出现后仍继续，直到进程结束或超时。该选择会记住对应 DLL 的信任决定；已有会话授权继续有效，不等待用户手点或重复询问。明确只需单次加载时使用 `-AutoLoadRunner`，两者互斥。不修改 `SECURELOAD`、`TRUSTEDPATHS`。
 
 Desktop 默认处理打开图纸提示：“代理信息”选择“显示代理图形”再确认；“指定字体给样式…”选择右侧“大字体”列表第二项，核验选中后点击“确定 / 确认”；“选择形文件: … / Select Shape File: …”按固定标题前缀识别，后面的缺失文件名动态变化，点击实际“取消 / Cancel”按钮，连续出现就逐个取消直到不再出现。有多个缺失字体就连续处理；若缺失字体提示没有可用的替换列表，可用明确的“指定替换”或“忽略”按钮。通过原生控件消息处理，完成一次后立即查找下一窗，空闲轮询间隔 100 毫秒。实现、记录与恢复见 [加载确认与弹窗](references/load-dialogs.md)。未知提示用 `Get-CadTestDialog.ps1` 观测实际控件，不猜坐标。
+
+Desktop 遇到 AutoCAD 意外关闭时，通过原生窗口关闭命令关闭错误报告，再点击取消确认框的“确定”。确认框没有可用按钮时，使用其窗口关闭命令。启动器会继续检查本轮的 `senddmp.exe`，分别记录两级操作，并将本轮记为失败。[错误报告处理](references/load-dialogs.md#autocad-意外关闭)
 
 ## CAD 执行约束
 
